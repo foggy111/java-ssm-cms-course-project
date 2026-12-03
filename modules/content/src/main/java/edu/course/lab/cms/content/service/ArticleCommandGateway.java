@@ -40,9 +40,36 @@ public class ArticleCommandGateway {
     }
 
     public List<ArticleView> publishBatch(CurrentUser user, PublishBatchRequest request) {
-        long targetId = request.getArticleIds().get(0);
-        return call(user.userId(), AuditConstants.ACTION_PUBLISH, targetId,
-                () -> commands.publishBatch(user, request));
+        try {
+            return commands.publishBatch(user, request);
+        } catch (RuntimeException exception) {
+            Long targetId = failedArticleId(exception, request);
+            if (targetId != null) {
+                try {
+                    audit.recordFailure(user.userId(), AuditConstants.ACTION_PUBLISH,
+                            AuditConstants.TARGET_ARTICLE, targetId);
+                } catch (RuntimeException auditException) {
+                    LOGGER.error("写入失败审计记录失败, action={}, targetId={}",
+                            AuditConstants.ACTION_PUBLISH, targetId, auditException);
+                }
+            }
+            throw exception;
+        }
+    }
+
+    private static Long failedArticleId(RuntimeException exception, PublishBatchRequest request) {
+        if (exception instanceof ArticleCommandService.FailedArticleException failed) {
+            return failed.articleId();
+        }
+        if (request == null || request.getArticleIds() == null) {
+            return null;
+        }
+        for (Long articleId : request.getArticleIds()) {
+            if (articleId != null) {
+                return articleId;
+            }
+        }
+        return null;
     }
 
     public ArticleView offline(CurrentUser user, long articleId) {

@@ -13,6 +13,7 @@ import edu.course.lab.cms.content.spi.CategoryCatalog;
 import edu.course.lab.cms.content.spi.LabTypeCatalog;
 import edu.course.lab.cms.content.support.ContentExceptions;
 import edu.course.lab.cms.content.web.ArticleDraftRequest;
+import edu.course.lab.cms.platform.api.ApiException;
 import edu.course.lab.cms.content.web.ArticleView;
 import edu.course.lab.cms.platform.audit.AuditConstants;
 import edu.course.lab.cms.platform.audit.AuditService;
@@ -157,15 +158,43 @@ public class ArticleCommandService {
         }
         List<Article> batch = new ArrayList<>();
         for (Long articleId : articleIds) {
-            Article article = requireExisting(articleId);
-            assertReadyToPublish(article);
-            batch.add(article);
+            try {
+                Article article = requireExisting(articleId);
+                assertReadyToPublish(article);
+                batch.add(article);
+            } catch (ApiException exception) {
+                throw wrapBatchFailure(exception, articleId);
+            }
         }
         List<ArticleView> published = new ArrayList<>();
         for (Article article : batch) {
-            published.add(publish(user, article.getId()));
+            try {
+                published.add(publish(user, article.getId()));
+            } catch (ApiException exception) {
+                throw wrapBatchFailure(exception, article.getId());
+            }
         }
         return published;
+    }
+
+    static final class FailedArticleException extends ApiException {
+        private final long articleId;
+
+        FailedArticleException(ApiException source, long articleId) {
+            super(source.status(), source.code(), source.getMessage());
+            this.articleId = articleId;
+        }
+
+        long articleId() {
+            return articleId;
+        }
+    }
+
+    private static ApiException wrapBatchFailure(ApiException exception, long articleId) {
+        if (exception instanceof FailedArticleException) {
+            return exception;
+        }
+        return new FailedArticleException(exception, articleId);
     }
 
     void assertReadyToPublish(Article article) {

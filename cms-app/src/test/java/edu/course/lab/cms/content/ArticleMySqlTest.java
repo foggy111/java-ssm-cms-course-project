@@ -79,6 +79,8 @@ class ArticleMySqlTest {
                 assertEquals("APPROVED", statusOf(jdbc, secondId));
                 assertEquals("IN_REVIEW", statusOf(jdbc, rollbackProbe));
                 assertEquals(0, countAudit(jdbc, AuditConstants.ACTION_PUBLISH, secondId, "SUCCESS"));
+                assertEquals(0, countAudit(jdbc, AuditConstants.ACTION_PUBLISH, secondId, "FAILURE"));
+                assertEquals(1, countAudit(jdbc, AuditConstants.ACTION_PUBLISH, rollbackProbe, "FAILURE"));
 
                 gateway.publish(AUTHOR, secondId);
                 gateway.offline(AUTHOR, firstId);

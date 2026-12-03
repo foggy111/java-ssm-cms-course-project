@@ -102,7 +102,7 @@ B 期望 C 实现 `edu.course.lab.cms.taxonomy.service.CategoryArticleReference#
 
 ## 审计接入
 
-审核通过、退回、发布、下架成功时，在业务事务内调用 `AuditService.recordSuccess`（`propagation = MANDATORY`），动作用 `AuditConstants.ACTION_APPROVE` / `ACTION_RETURN` / `ACTION_PUBLISH` / `ACTION_OFFLINE`，对象类型 `TARGET_ARTICLE`。业务回滚时成功审计一并回滚。失败时在业务事务结束后调用 `recordFailure`；若失败记录本身写入失败，则记录服务端日志并保留原业务异常。
+审核通过、退回、发布、下架成功时，在业务事务内调用 `AuditService.recordSuccess`（`propagation = MANDATORY`），动作用 `AuditConstants.ACTION_APPROVE` / `ACTION_RETURN` / `ACTION_PUBLISH` / `ACTION_OFFLINE`，对象类型 `TARGET_ARTICLE`。业务回滚时成功审计一并回滚。失败时在业务事务结束后调用 `recordFailure`；批量发布失败时 `target_id` 记录实际导致失败的那篇文章，而不是批次中的第一篇。若失败记录本身写入失败，则记录服务端日志并保留原业务异常。
 
 ## 给 D / A / B 的知会
 

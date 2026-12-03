@@ -120,7 +120,9 @@ class ArticleWorkflowTest {
         assertEquals(409, failed.status().value());
         assertEquals(ArticleStatus.APPROVED, articles.get(first).getStatus());
         assertEquals(ArticleStatus.IN_REVIEW, articles.get(second).getStatus());
-        assertTrue(audit.events.contains("FAILURE:" + AuditConstants.ACTION_PUBLISH + ":" + first));
+        assertTrue(audit.events.contains("FAILURE:" + AuditConstants.ACTION_PUBLISH + ":" + second));
+        assertTrue(audit.events.stream().noneMatch(
+                event -> event.equals("FAILURE:" + AuditConstants.ACTION_PUBLISH + ":" + first)));
     }
 
     @Test
