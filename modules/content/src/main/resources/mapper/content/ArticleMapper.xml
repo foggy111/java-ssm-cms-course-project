@@ -17,6 +17,17 @@
           AND deleted = 0
     </update>
 
+    <update id="casSoftDelete">
+        UPDATE cms_article
+        SET deleted = 1,
+            updated_at = UTC_TIMESTAMP(6)
+        WHERE id = #{articleId}
+          AND author_id = #{authorId}
+          AND status = #{expectedStatus}
+          AND status != 'PUBLISHED'
+          AND deleted = 0
+    </update>
+
     <update id="casStatus">
         UPDATE cms_article
         SET status = #{newStatus},

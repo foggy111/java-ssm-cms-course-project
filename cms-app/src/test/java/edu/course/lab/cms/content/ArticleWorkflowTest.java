@@ -107,6 +107,33 @@ class ArticleWorkflowTest {
     }
 
     @Test
+    void staleDeleteDoesNotRemoveArticlePublishedAfterRead() {
+        long id = commands.create(author, draft("待删草稿", VisibilityScope.ALL, null)).id();
+        bind(racingMapper(id, () -> articles.get(id).setStatus(ArticleStatus.PUBLISHED)));
+        var conflict = assertThrows(ApiException.class, () -> commands.delete(author, id));
+        assertEquals(409, conflict.status().value());
+        assertEquals("ARTICLE_STATUS_CONFLICT", conflict.code());
+        assertTrue(conflict.getMessage().contains("状态已变化"));
+        assertEquals(ArticleStatus.PUBLISHED, articles.get(id).getStatus());
+        assertEquals(0, articles.get(id).getDeleted());
+    }
+
+    @Test
+    void softDeleteSqlMatchesAuthorAndOriginalStatus() throws Exception {
+        try (var input = ArticleMapper.class.getResourceAsStream("/mapper/content/ArticleMapper.xml")) {
+            String xml = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+            int update = xml.indexOf("id=\"casSoftDelete\"");
+            assertTrue(update >= 0, "删除必须带原状态条件，不能直接 deleteById");
+            String statement = xml.substring(update, xml.indexOf("</update>", update));
+            assertTrue(statement.contains("SET deleted = 1"));
+            assertTrue(statement.contains("AND author_id = #{authorId}"));
+            assertTrue(statement.contains("AND status = #{expectedStatus}"));
+            assertTrue(statement.contains("AND status != 'PUBLISHED'"));
+            assertTrue(statement.contains("AND deleted = 0"));
+        }
+    }
+
+    @Test
     void publishedArticleMustBeOfflinedBeforeDelete() {
         long id = approved();
         gateway.publish(author, id);

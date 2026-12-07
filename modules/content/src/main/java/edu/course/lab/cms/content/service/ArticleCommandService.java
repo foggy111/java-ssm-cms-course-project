@@ -84,8 +84,9 @@ public class ArticleCommandService {
         if (article.getStatus() == ArticleStatus.PUBLISHED) {
             throw ContentExceptions.conflict("已发布文章必须先下架再删除");
         }
-        if (articles.deleteById(articleId) != 1) {
-            throw ContentExceptions.notFound();
+        int deleted = articles.casSoftDelete(articleId, user.userId(), article.getStatus());
+        if (deleted != 1) {
+            throw ContentExceptions.conflict("删除失败，文章状态已变化");
         }
     }
 

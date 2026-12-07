@@ -152,6 +152,7 @@ final class InMemoryContentSupport {
                 case "updateById" -> update((Article) args[0]);
                 case "deleteById" -> delete(toLong(args[0]));
                 case "casUpdateDraft" -> casUpdateDraft(args);
+                case "casSoftDelete" -> casSoftDelete(args);
                 case "casStatus" -> cas(args);
                 case "searchVisible" -> search(args);
                 case "selectPage" -> selectPage(args);
@@ -206,6 +207,20 @@ final class InMemoryContentSupport {
             existing.setCategoryId(toLong(args[5]));
             existing.setVisibility((VisibilityScope) args[6]);
             existing.setTargetLabTypeId((Long) args[7]);
+            return 1;
+        }
+
+        private int casSoftDelete(Object[] args) {
+            long id = toLong(args[0]);
+            long authorId = toLong(args[1]);
+            ArticleStatus expected = (ArticleStatus) args[2];
+            Article existing = store.get(id);
+            if (existing == null || isDeleted(existing) || existing.getStatus() != expected
+                    || existing.getStatus() == ArticleStatus.PUBLISHED
+                    || existing.getAuthorId() == null || existing.getAuthorId() != authorId) {
+                return 0;
+            }
+            existing.setDeleted(1);
             return 1;
         }
 

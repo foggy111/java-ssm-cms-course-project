@@ -23,6 +23,11 @@ public interface ArticleMapper extends BaseMapper<Article> {
             @Param("visibility") VisibilityScope visibility,
             @Param("targetLabTypeId") Long targetLabTypeId);
 
+    int casSoftDelete(
+            @Param("articleId") long articleId,
+            @Param("authorId") long authorId,
+            @Param("expectedStatus") ArticleStatus expectedStatus);
+
     int casStatus(
             @Param("articleId") long articleId,
             @Param("expectedStatus") ArticleStatus expectedStatus,
