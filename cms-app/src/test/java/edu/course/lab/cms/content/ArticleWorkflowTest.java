@@ -212,6 +212,94 @@ class ArticleWorkflowTest {
         }
     }
 
+    @Test
+    void blankTitleBodyAndMissingVisibilityAreRejected() {
+        var blankTitle = draft("   ", VisibilityScope.ALL, null);
+        var titleError = assertThrows(ApiException.class, () -> commands.create(author, blankTitle));
+        assertEquals(400, titleError.status().value());
+        assertEquals("TITLE_REQUIRED", titleError.code());
+        assertTrue(articles.isEmpty());
+
+        var blankBody = draft("有效标题", VisibilityScope.ALL, null);
+        blankBody.setBody(" \n\t ");
+        var bodyError = assertThrows(ApiException.class, () -> commands.create(author, blankBody));
+        assertEquals("BODY_REQUIRED", bodyError.code());
+
+        var nullBody = draft("有效标题", VisibilityScope.ALL, null);
+        nullBody.setBody(null);
+        var nullBodyError = assertThrows(ApiException.class, () -> commands.create(author, nullBody));
+        assertEquals("BODY_REQUIRED", nullBodyError.code());
+
+        var missingVisibility = draft("有效标题", VisibilityScope.ALL, null);
+        missingVisibility.setVisibility(null);
+        var visibilityError = assertThrows(ApiException.class, () -> commands.create(author, missingVisibility));
+        assertEquals("VISIBILITY_REQUIRED", visibilityError.code());
+        assertTrue(articles.isEmpty());
+    }
+
+    @Test
+    void blankTitleDoesNotChangeExistingDraft() {
+        long id = commands.create(author, draft("原标题", VisibilityScope.ALL, null)).id();
+        var error = assertThrows(ApiException.class,
+                () -> commands.update(author, id, draft("  ", VisibilityScope.ALL, null)));
+        assertEquals("TITLE_REQUIRED", error.code());
+        assertEquals("原标题", articles.get(id).getTitle());
+    }
+
+    @Test
+    void titleLongerThanColumnIsRejectedAndPaddingDoesNotCount() {
+        var tooLong = draft("标".repeat(201), VisibilityScope.ALL, null);
+        var error = assertThrows(ApiException.class, () -> commands.create(author, tooLong));
+        assertEquals("TITLE_TOO_LONG", error.code());
+        assertTrue(articles.isEmpty());
+
+        String padded = " " + "标".repeat(200) + " ";
+        assertEquals(200, commands.create(author, draft(padded, VisibilityScope.ALL, null)).title().length());
+    }
+
+    @Test
+    void missingReviewResultIsNotTreatedAsReturn() {
+        long id = submitDraft();
+        var request = new ReviewRequest();
+        var error = assertThrows(ApiException.class, () -> commands.review(reviewer, id, request));
+        assertEquals(400, error.status().value());
+        assertEquals("REVIEW_RESULT_REQUIRED", error.code());
+        assertEquals(ArticleStatus.IN_REVIEW, articles.get(id).getStatus());
+        assertEquals(0, reviews.size());
+    }
+
+    @Test
+    void returnedReviewRequiresAReasonWithinColumnLength() {
+        long id = submitDraft();
+        var blank = assertThrows(ApiException.class,
+                () -> commands.review(reviewer, id, review(ReviewResult.RETURNED, "   ")));
+        assertEquals("REVIEW_REASON_REQUIRED", blank.code());
+        assertEquals(ArticleStatus.IN_REVIEW, articles.get(id).getStatus());
+        assertEquals(0, reviews.size());
+
+        var tooLong = assertThrows(ApiException.class,
+                () -> commands.review(reviewer, id, review(ReviewResult.RETURNED, "理".repeat(501))));
+        assertEquals("REVIEW_REASON_TOO_LONG", tooLong.code());
+        assertEquals(ArticleStatus.IN_REVIEW, articles.get(id).getStatus());
+        assertEquals(0, reviews.size());
+    }
+
+    @Test
+    void draftRejectsLabTypeMismatch() {
+        var missing = assertThrows(ApiException.class,
+                () -> commands.create(author, draft("缺类别", VisibilityScope.LAB_TYPE, null)));
+        assertEquals("LAB_TYPE_REQUIRED", missing.code());
+
+        var invalid = assertThrows(ApiException.class,
+                () -> commands.create(author, draft("错类别", VisibilityScope.LAB_TYPE, 99L)));
+        assertEquals("LAB_TYPE_INVALID", invalid.code());
+
+        var forbidden = assertThrows(ApiException.class,
+                () -> commands.create(author, draft("全体却带类别", VisibilityScope.ALL, 1L)));
+        assertEquals("LAB_TYPE_NOT_ALLOWED", forbidden.code());
+        assertTrue(articles.isEmpty());
+    }
+
     private long submitDraft() {
         return submitDraft("机电设备安全通报");
     }
