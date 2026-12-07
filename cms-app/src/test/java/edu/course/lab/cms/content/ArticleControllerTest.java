@@ -99,6 +99,42 @@ class ArticleControllerTest {
         }
     }
 
+    @Test
+    void pageAndSizeOutsideContractAreRejected() throws Exception {
+        try (var validator = validator()) {
+            var mvc = readerMvc(usersWith(Set.of()), validator);
+            assertEquals("VALIDATION_FAILED", errorCode(mvc.perform(get("/api/articles").param("size", "101"))
+                    .andExpect(status().isBadRequest())));
+            assertEquals("VALIDATION_FAILED", errorCode(mvc.perform(get("/api/articles").param("size", "0"))
+                    .andExpect(status().isBadRequest())));
+            assertEquals("VALIDATION_FAILED", errorCode(mvc.perform(get("/api/articles").param("page", "0"))
+                    .andExpect(status().isBadRequest())));
+            var ok = mvc.perform(get("/api/articles").param("page", "1").param("size", "100"))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse();
+            assertEquals(100, json.readTree(ok.getContentAsByteArray()).path("data").path("size").asLong());
+        }
+    }
+
+    @Test
+    void reviewWithoutResultIsValidationFailure() throws Exception {
+        try (var validator = validator()) {
+            var response = adminMvc(usersWith(Set.of(ContentPermissions.ARTICLE_REVIEW)), validator)
+                    .perform(post("/api/admin/articles/1/review")
+                            .contentType("application/json")
+                            .content("""
+                                    {"reason":"缺少结果"}
+                                    """))
+                    .andExpect(status().isBadRequest())
+                    .andReturn().getResponse();
+            assertEquals("VALIDATION_FAILED", json.readTree(response.getContentAsByteArray()).path("code").asText());
+        }
+    }
+
+    private String errorCode(org.springframework.test.web.servlet.ResultActions actions) throws Exception {
+        return json.readTree(actions.andReturn().getResponse().getContentAsByteArray()).path("code").asText();
+    }
+
     private static StaticListableBeanFactory usersWith(Set<String> permissions) {
         var users = new StaticListableBeanFactory();
         users.addBean("currentUserProvider", (CurrentUserProvider) () ->
