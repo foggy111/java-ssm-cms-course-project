@@ -148,6 +148,34 @@ class ArticleWorkflowTest {
     }
 
     @Test
+    void duplicateBatchIdsAreRejectedWithoutBlamingTheFirstArticle() {
+        long ready = approved();
+        PublishBatchRequest request = new PublishBatchRequest();
+        request.setArticleIds(List.of(ready, ready));
+        var failed = assertThrows(ApiException.class, () -> gateway.publishBatch(author, request));
+        assertEquals(400, failed.status().value());
+        assertEquals("DUPLICATE_ARTICLE_ID", failed.code());
+        assertEquals(ArticleStatus.APPROVED, articles.get(ready).getStatus());
+        assertTrue(audit.events.stream().noneMatch(
+                event -> event.startsWith("FAILURE:" + AuditConstants.ACTION_PUBLISH)));
+    }
+
+    @Test
+    void batchFailureAuditUsesTheArticleThatActuallyFailed() {
+        long bad = submitDraft("未通过");
+        long good = approved();
+        PublishBatchRequest request = new PublishBatchRequest();
+        request.setArticleIds(List.of(bad, good));
+        var failed = assertThrows(ApiException.class, () -> gateway.publishBatch(author, request));
+        assertEquals(409, failed.status().value());
+        assertEquals(ArticleStatus.IN_REVIEW, articles.get(bad).getStatus());
+        assertEquals(ArticleStatus.APPROVED, articles.get(good).getStatus());
+        assertTrue(audit.events.contains("FAILURE:" + AuditConstants.ACTION_PUBLISH + ":" + bad));
+        assertTrue(audit.events.stream().noneMatch(
+                event -> event.equals("FAILURE:" + AuditConstants.ACTION_PUBLISH + ":" + good)));
+    }
+
+    @Test
     void batchPublishStopsWhenOneArticleIsNotReady() {
         long first = approved();
         long second = submitDraft("第二篇");
