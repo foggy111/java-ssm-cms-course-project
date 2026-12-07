@@ -1,6 +1,7 @@
 
 package edu.course.lab.cms.content;
 
+import edu.course.lab.cms.content.mapper.ArticleMapper;
 import edu.course.lab.cms.content.model.Article;
 import edu.course.lab.cms.content.model.ArticleStatus;
 import edu.course.lab.cms.content.model.VisibilityScope;
@@ -9,6 +10,7 @@ import edu.course.lab.cms.content.spi.CategoryView;
 import edu.course.lab.cms.content.web.ArticleSearchQuery;
 import edu.course.lab.cms.platform.api.ApiException;
 import edu.course.lab.cms.platform.session.CurrentUser;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Set;
@@ -99,6 +101,68 @@ class ArticleVisibilityTest {
         assertEquals(2, page.total());
         assertEquals(1, page.items().size());
         assertEquals(openId, page.items().get(0).id());
+    }
+
+    @Test
+    void likeWildcardsInKeywordStayLiteral() throws Exception {
+        put(published(21, "100% 完成率通报", 105, VisibilityScope.ALL, null,
+                LocalDateTime.of(2026, 11, 23, 8, 0)));
+        put(published(22, "A_B 接线通报", 105, VisibilityScope.ALL, null,
+                LocalDateTime.of(2026, 11, 23, 9, 0)));
+        put(published(23, "AXB 接线对照", 105, VisibilityScope.ALL, null,
+                LocalDateTime.of(2026, 11, 23, 10, 0)));
+
+        ArticleSearchQuery percent = new ArticleSearchQuery();
+        percent.setKeyword("%");
+        var percentHits = queries.listVisible(mechReader, percent);
+        assertEquals(1, percentHits.total());
+        assertEquals(21L, percentHits.items().get(0).id());
+
+        ArticleSearchQuery underscore = new ArticleSearchQuery();
+        underscore.setKeyword("_");
+        var underscoreHits = queries.listVisible(mechReader, underscore);
+        assertEquals(1, underscoreHits.total());
+        assertEquals(22L, underscoreHits.items().get(0).id());
+
+        ArticleSearchQuery slash = new ArticleSearchQuery();
+        slash.setKeyword("\\");
+        assertEquals(0, queries.listVisible(mechReader, slash).total());
+
+        ArticleSearchQuery blank = new ArticleSearchQuery();
+        blank.setKeyword("   ");
+        assertEquals(queries.listVisible(mechReader, new ArticleSearchQuery()).total(),
+                queries.listVisible(mechReader, blank).total());
+
+        try (var input = ArticleMapper.class.getResourceAsStream("/mapper/content/ArticleMapper.xml")) {
+            String xml = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(xml.contains("LIKE #{keywordLike} ESCAPE '\\\\'"));
+        }
+    }
+
+    @Test
+    void timeRangeMustBeStrictlyIncreasing() {
+        var time = LocalDateTime.of(2026, 11, 21, 0, 0);
+        ArticleSearchQuery equal = new ArticleSearchQuery();
+        equal.setFrom(time);
+        equal.setTo(time);
+        var sameInstant = assertThrows(ApiException.class, () -> queries.listVisible(mechReader, equal));
+        assertEquals(400, sameInstant.status().value());
+        assertEquals("INVALID_TIME_RANGE", sameInstant.code());
+
+        ArticleSearchQuery reversed = new ArticleSearchQuery();
+        reversed.setFrom(time.plusDays(1));
+        reversed.setTo(time);
+        assertEquals("INVALID_TIME_RANGE",
+                assertThrows(ApiException.class, () -> queries.listVisible(mechReader, reversed)).code());
+    }
+
+    @Test
+    void readerWithoutLabTypeSeesOnlyPublicArticles() {
+        var noLab = new CurrentUser(8L, null, Set.of());
+        var list = queries.listVisible(noLab, new ArticleSearchQuery());
+        assertTrue(list.items().stream().noneMatch(item -> item.id() == bulletinId));
+        assertTrue(list.items().stream().anyMatch(item -> item.id() == openId));
+        assertEquals(404, assertThrows(ApiException.class, () -> queries.getVisible(noLab, bulletinId)).status().value());
     }
 
     private long put(Article article) {

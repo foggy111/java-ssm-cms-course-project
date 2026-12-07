@@ -43,7 +43,7 @@ public class ArticleCommandGateway {
         try {
             return commands.publishBatch(user, request);
         } catch (RuntimeException exception) {
-            Long targetId = failedArticleId(exception, request);
+            Long targetId = failedArticleId(exception);
             if (targetId != null) {
                 try {
                     audit.recordFailure(user.userId(), AuditConstants.ACTION_PUBLISH,
@@ -57,17 +57,9 @@ public class ArticleCommandGateway {
         }
     }
 
-    private static Long failedArticleId(RuntimeException exception, PublishBatchRequest request) {
+    private static Long failedArticleId(RuntimeException exception) {
         if (exception instanceof ArticleCommandService.FailedArticleException failed) {
             return failed.articleId();
-        }
-        if (request == null || request.getArticleIds() == null) {
-            return null;
-        }
-        for (Long articleId : request.getArticleIds()) {
-            if (articleId != null) {
-                return articleId;
-            }
         }
         return null;
     }

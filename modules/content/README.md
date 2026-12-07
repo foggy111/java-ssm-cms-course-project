@@ -29,6 +29,7 @@ stateDiagram-v2
 
 - 仅作者可编辑自己的 `DRAFT` 或 `RETURNED` 稿件；已进入审核或已发布的稿件不可直接改正文。
 - 状态更新一律使用「文章 ID + 原状态」联合条件（CAS）。条件不匹配时返回 409 `ARTICLE_STATUS_CONFLICT`，用于拦截重复提交、重复审核和并发发布。
+- 编辑和删除也按「文章 ID + 作者 + 原状态」更新。直接 `updateById` 会把读到的旧状态写回去，而且 MyBatis-Plus 默认 `NOT_NULL` 策略不会把 null 字段写回数据库：定向通报改成全体可见时，`target_lab_type_id` 必须在 SQL 里显式写成 NULL。删除若在读到草稿之后文章已被发布，CAS 影响行数为 0，返回 409，不会把已发布稿件逻辑删除。
 - 已发布文章必须先下架再删除；删除走 MyBatis-Plus `@TableLogic`（`deleted`：0 未删 / 1 已删）。手写 SQL 显式加 `deleted = 0`。
 - 审核通过或退回时，文章状态与 `cms_review_record` 在同一事务中写入。
 - 批量发布先校验每一篇的状态、分类可发布性和目标实验室类别；任一失败则本批次全部回滚。
@@ -102,7 +103,7 @@ B 期望 C 实现 `edu.course.lab.cms.taxonomy.service.CategoryArticleReference#
 
 ## 审计接入
 
-审核通过、退回、发布、下架成功时，在业务事务内调用 `AuditService.recordSuccess`（`propagation = MANDATORY`），动作用 `AuditConstants.ACTION_APPROVE` / `ACTION_RETURN` / `ACTION_PUBLISH` / `ACTION_OFFLINE`，对象类型 `TARGET_ARTICLE`。业务回滚时成功审计一并回滚。失败时在业务事务结束后调用 `recordFailure`；批量发布失败时 `target_id` 记录实际导致失败的那篇文章，而不是批次中的第一篇。若失败记录本身写入失败，则记录服务端日志并保留原业务异常。
+审核通过、退回、发布、下架成功时，在业务事务内调用 `AuditService.recordSuccess`（`propagation = MANDATORY`），动作用 `AuditConstants.ACTION_APPROVE` / `ACTION_RETURN` / `ACTION_PUBLISH` / `ACTION_OFFLINE`，对象类型 `TARGET_ARTICLE`。业务回滚时成功审计一并回滚。失败时在业务事务结束后调用 `recordFailure`。批量发布只有在异常里能定位到具体文章时，才把 `target_id` 记成那一篇；重复 ID 这类请求错误不会记到批次中的第一篇。若失败记录本身写入失败，则记录服务端日志并保留原业务异常。
 
 ## 给 D / A / B 的知会
 
@@ -119,6 +120,14 @@ B 期望 C 实现 `edu.course.lab.cms.taxonomy.service.CategoryArticleReference#
 - 单独初始化 003 时不加指向 `cms_category` / `lab_type` / `sys_user` 的外键，以免 A/B 未合入时建表失败。列已预留，SQL 内用注释给出合入后可追加的约束。
 - 集成测试使用独立库（例如 `lab_safety_cms_c_test`），不写入用户作业用的 `test` 库；测试结束清理本模块插入的数据。
 - 默认实现不依赖 A/B 的类；本地验证分类/类别时，集成测试会自建最小的 `cms_category` / `lab_type`。
+
+## 调试中核对过的边界
+
+这些点是对着当前实现写测试之后确认的，不是事先假定要改的清单。
+
+- 服务层与接口注解对齐，避免绕过 Controller 时规则不一样：空白标题、空白正文、未填可见范围返回 400；标题先去掉首尾空白再校验长度，上限 200，与 `cms_article.title` 一致。审核结果缺失不再被当成退回；退回仍必须有非空白理由；理由超过 500 返回 `REVIEW_REASON_TOO_LONG`。
+- 读者关键词里的 `%`、`_`、`\` 按字面量匹配，查询 SQL 使用 `LIKE ... ESCAPE '\\'`。分页 `size` 沿用平台 `PageQuery` 的 1 到 100，超出返回 `VALIDATION_FAILED`。开始时间等于或晚于结束时间返回 `INVALID_TIME_RANGE`。没有实验室类别的登录用户只能看到 `visibility = ALL` 的已发布文章。
+- 纯空白的退回理由、定向通报缺类别、全体可见却带目标类别，原来就会被拒绝。这次只补了测试，没有改这些规则。
 
 ## 验证记录
 
@@ -138,3 +147,5 @@ B 期望 C 实现 `edu.course.lab.cms.taxonomy.service.CategoryArticleReference#
 - 发布成功审计在业务事务回滚后不会留下 `SUCCESS` 记录；重复审核会在事务外写入 `FAILURE`
 
 演示稿件见 [003-content-demo.sql](../../db/init/003-content-demo.sql)：虚构的《关于加强数控机床防护与用电检查的通报》，合入 A/B 演示数据后导入，面向机电类（`target_lab_type_id = 1`，分类 106）。
+
+2026-12-07，在 `c/content` 之上核对并发写入、服务层校验和失败审计。不设置 `CMS_VERIFY_MYSQL`。`mvn verify`：50 项里 48 项通过，2 项跳过（`ArticleMySqlTest` 与 D 的 `AuditMySqlTest`）。其中模块 C 单元/接口测试 31 项通过。本次补上的回归包括：编辑 CAS 与清空目标类别、删除 CAS、空白标题/正文/可见范围、缺失审核结果、超长标题和理由、重复 ID 不记失败审计、关键词通配符、分页上下限、时间区间和无实验室类别读者。

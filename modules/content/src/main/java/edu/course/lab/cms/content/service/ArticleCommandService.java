@@ -45,14 +45,14 @@ public class ArticleCommandService {
 
     @Transactional
     public ArticleView create(CurrentUser user, ArticleDraftRequest request) {
-        applyDraftFields(new Article(), request, true);
+        DraftContent draft = normalizeDraft(request);
         Article article = new Article();
-        article.setTitle(normalizeTitle(request.getTitle()));
-        article.setBody(request.getBody().strip());
+        article.setTitle(draft.title());
+        article.setBody(draft.body());
         article.setAuthorId(user.userId());
-        article.setCategoryId(request.getCategoryId());
-        article.setVisibility(request.getVisibility());
-        article.setTargetLabTypeId(resolvedTargetLabType(request));
+        article.setCategoryId(draft.categoryId());
+        article.setVisibility(draft.visibility());
+        article.setTargetLabTypeId(draft.targetLabTypeId());
         article.setStatus(ArticleStatus.DRAFT);
         article.setDeleted(0);
         articles.insert(article);
@@ -62,13 +62,19 @@ public class ArticleCommandService {
     @Transactional
     public ArticleView update(CurrentUser user, long articleId, ArticleDraftRequest request) {
         Article article = requireOwnEditable(user, articleId);
-        applyDraftFields(article, request, false);
-        article.setTitle(normalizeTitle(request.getTitle()));
-        article.setBody(request.getBody().strip());
-        article.setCategoryId(request.getCategoryId());
-        article.setVisibility(request.getVisibility());
-        article.setTargetLabTypeId(resolvedTargetLabType(request));
-        articles.updateById(article);
+        DraftContent draft = normalizeDraft(request);
+        int updated = articles.casUpdateDraft(
+                articleId,
+                user.userId(),
+                article.getStatus(),
+                draft.title(),
+                draft.body(),
+                draft.categoryId(),
+                draft.visibility(),
+                draft.targetLabTypeId());
+        if (updated != 1) {
+            throw ContentExceptions.conflict("编辑失败，文章状态已变化");
+        }
         return ArticleView.from(articles.selectById(articleId));
     }
 
@@ -78,8 +84,9 @@ public class ArticleCommandService {
         if (article.getStatus() == ArticleStatus.PUBLISHED) {
             throw ContentExceptions.conflict("已发布文章必须先下架再删除");
         }
-        if (articles.deleteById(articleId) != 1) {
-            throw ContentExceptions.notFound();
+        int deleted = articles.casSoftDelete(articleId, user.userId(), article.getStatus());
+        if (deleted != 1) {
+            throw ContentExceptions.conflict("删除失败，文章状态已变化");
         }
     }
 
@@ -96,9 +103,18 @@ public class ArticleCommandService {
 
     @Transactional
     public ArticleView review(CurrentUser user, long articleId, ReviewRequest request) {
-        if (request.getResult() == ReviewResult.RETURNED
-                && (request.getReason() == null || request.getReason().isBlank())) {
+        if (request.getResult() == null) {
+            throw ContentExceptions.badRequest("REVIEW_RESULT_REQUIRED", "必须指定审核结果");
+        }
+        String reason = request.getReason() == null ? null : request.getReason().strip();
+        if (reason != null && reason.isEmpty()) {
+            reason = null;
+        }
+        if (request.getResult() == ReviewResult.RETURNED && reason == null) {
             throw ContentExceptions.badRequest("REVIEW_REASON_REQUIRED", "退回必须填写理由");
+        }
+        if (reason != null && reason.length() > 500) {
+            throw ContentExceptions.badRequest("REVIEW_REASON_TOO_LONG", "审核理由不能超过 500 个字符");
         }
         Article article = articles.selectById(articleId);
         if (article == null) {
@@ -116,7 +132,7 @@ public class ArticleCommandService {
         record.setArticleId(articleId);
         record.setReviewerId(user.userId());
         record.setResult(request.getResult());
-        record.setReason(request.getReason() == null ? null : request.getReason().strip());
+        record.setReason(reason);
         reviews.insert(record);
         audit.recordSuccess(
                 user.userId(),
@@ -228,10 +244,24 @@ public class ArticleCommandService {
         return updated;
     }
 
-    private void applyDraftFields(Article unused, ArticleDraftRequest request, boolean creating) {
+    private DraftContent normalizeDraft(ArticleDraftRequest request) {
+        if (request.getTitle() == null || request.getTitle().isBlank()) {
+            throw ContentExceptions.badRequest("TITLE_REQUIRED", "标题不能为空");
+        }
+        String title = request.getTitle().strip();
+        if (title.length() > 200) {
+            throw ContentExceptions.badRequest("TITLE_TOO_LONG", "标题不能超过 200 个字符");
+        }
+        if (request.getBody() == null || request.getBody().isBlank()) {
+            throw ContentExceptions.badRequest("BODY_REQUIRED", "正文不能为空");
+        }
+        if (request.getVisibility() == null) {
+            throw ContentExceptions.badRequest("VISIBILITY_REQUIRED", "必须指定可见范围");
+        }
         if (request.getCategoryId() == null || categories.findById(request.getCategoryId()).isEmpty()) {
             throw ContentExceptions.badRequest("CATEGORY_NOT_FOUND", "分类不存在");
         }
+        Long targetLabTypeId = null;
         if (request.getVisibility() == VisibilityScope.LAB_TYPE) {
             if (request.getTargetLabTypeId() == null) {
                 throw ContentExceptions.badRequest("LAB_TYPE_REQUIRED", "定向通报必须指定目标实验室类别");
@@ -239,13 +269,12 @@ public class ArticleCommandService {
             if (!labTypes.isValid(request.getTargetLabTypeId())) {
                 throw ContentExceptions.badRequest("LAB_TYPE_INVALID", "目标实验室类别无效");
             }
+            targetLabTypeId = request.getTargetLabTypeId();
         } else if (request.getTargetLabTypeId() != null) {
             throw ContentExceptions.badRequest("LAB_TYPE_NOT_ALLOWED", "全体可见的通报不能指定目标实验室类别");
         }
-    }
-
-    private Long resolvedTargetLabType(ArticleDraftRequest request) {
-        return request.getVisibility() == VisibilityScope.LAB_TYPE ? request.getTargetLabTypeId() : null;
+        return new DraftContent(title, request.getBody().strip(), request.getCategoryId(),
+                request.getVisibility(), targetLabTypeId);
     }
 
     private Article requireOwned(CurrentUser user, long articleId) {
@@ -267,7 +296,11 @@ public class ArticleCommandService {
         return article;
     }
 
-    private static String normalizeTitle(String title) {
-        return title == null ? "" : title.strip();
+    private record DraftContent(
+            String title,
+            String body,
+            long categoryId,
+            VisibilityScope visibility,
+            Long targetLabTypeId) {
     }
 }

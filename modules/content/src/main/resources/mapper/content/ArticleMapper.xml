@@ -3,6 +3,31 @@
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="edu.course.lab.cms.content.mapper.ArticleMapper">
 
+    <update id="casUpdateDraft">
+        UPDATE cms_article
+        SET title = #{title},
+            body = #{body},
+            category_id = #{categoryId},
+            visibility = #{visibility},
+            target_lab_type_id = #{targetLabTypeId},
+            updated_at = UTC_TIMESTAMP(6)
+        WHERE id = #{articleId}
+          AND author_id = #{authorId}
+          AND status = #{expectedStatus}
+          AND deleted = 0
+    </update>
+
+    <update id="casSoftDelete">
+        UPDATE cms_article
+        SET deleted = 1,
+            updated_at = UTC_TIMESTAMP(6)
+        WHERE id = #{articleId}
+          AND author_id = #{authorId}
+          AND status = #{expectedStatus}
+          AND status != 'PUBLISHED'
+          AND deleted = 0
+    </update>
+
     <update id="casStatus">
         UPDATE cms_article
         SET status = #{newStatus},
