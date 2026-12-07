@@ -1,6 +1,8 @@
 
 package edu.course.lab.cms.content;
 
+import edu.course.lab.cms.content.mapper.ArticleMapper;
+import edu.course.lab.cms.content.model.Article;
 import edu.course.lab.cms.content.model.ArticleStatus;
 import edu.course.lab.cms.content.model.ReviewRecord;
 import edu.course.lab.cms.content.model.ReviewResult;
@@ -14,21 +16,29 @@ import edu.course.lab.cms.content.web.ReviewRequest;
 import edu.course.lab.cms.platform.api.ApiException;
 import edu.course.lab.cms.platform.audit.AuditConstants;
 import edu.course.lab.cms.platform.session.CurrentUser;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ArticleWorkflowTest {
-    private final LinkedHashMap<Long, edu.course.lab.cms.content.model.Article> articles = new LinkedHashMap<>();
+    private final LinkedHashMap<Long, Article> articles = new LinkedHashMap<>();
     private final List<ReviewRecord> reviews = new ArrayList<>();
     private InMemoryContentSupport.RecordingAudit audit;
+    private InMemoryContentSupport.MemoryCatalog catalog;
     private ArticleCommandService commands;
     private ArticleCommandGateway gateway;
     private final CurrentUser author = user(2, 1, ContentPermissions.ARTICLE_CREATE,
@@ -40,7 +50,7 @@ class ArticleWorkflowTest {
     @BeforeEach
     void setUp() {
         audit = InMemoryContentSupport.audit();
-        var catalog = InMemoryContentSupport.catalog(
+        catalog = InMemoryContentSupport.catalog(
                 new CategoryView(3, 0, "安全通报", 30, true),
                 new CategoryView(106, 3, "机电类通报", 20, true),
                 new CategoryView(107, 3, "停用通报", 30, false));
@@ -137,6 +147,44 @@ class ArticleWorkflowTest {
         assertEquals(ArticleStatus.APPROVED, articles.get(id).getStatus());
     }
 
+    @Test
+    void staleUpdateDoesNotRevertStatusOrOverwriteANewerSubmission() {
+        long id = commands.create(author, draft("原标题", VisibilityScope.ALL, null)).id();
+        bind(racingMapper(id, () -> articles.get(id).setStatus(ArticleStatus.IN_REVIEW)));
+        var conflict = assertThrows(ApiException.class,
+                () -> commands.update(author, id, draft("并发改写", VisibilityScope.ALL, null)));
+        assertEquals(409, conflict.status().value());
+        assertEquals("ARTICLE_STATUS_CONFLICT", conflict.code());
+        assertTrue(conflict.getMessage().contains("状态已变化"));
+        assertEquals(ArticleStatus.IN_REVIEW, articles.get(id).getStatus());
+        assertEquals("原标题", articles.get(id).getTitle());
+    }
+
+    @Test
+    void switchingToPublicVisibilityClearsTargetLabType() {
+        long id = commands.create(author, draft("定向通报", VisibilityScope.LAB_TYPE, 1L)).id();
+        assertEquals(1L, articles.get(id).getTargetLabTypeId());
+        bind(notNullUpdateMapper());
+        commands.update(author, id, draft("改为全体可见", VisibilityScope.ALL, null));
+        assertEquals(VisibilityScope.ALL, articles.get(id).getVisibility());
+        assertEquals("改为全体可见", articles.get(id).getTitle());
+        assertNull(articles.get(id).getTargetLabTypeId());
+    }
+
+    @Test
+    void draftUpdateSqlWritesNullableTargetAndExpectedStatus() throws Exception {
+        try (var input = ArticleMapper.class.getResourceAsStream("/mapper/content/ArticleMapper.xml")) {
+            String xml = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+            int update = xml.indexOf("id=\"casUpdateDraft\"");
+            assertTrue(update >= 0, "编辑必须用带原状态条件的 SQL，不能靠 updateById");
+            String statement = xml.substring(update, xml.indexOf("</update>", update));
+            assertTrue(statement.contains("target_lab_type_id = #{targetLabTypeId}"));
+            assertTrue(statement.contains("AND status = #{expectedStatus}"));
+            assertTrue(statement.contains("AND author_id = #{authorId}"));
+            assertTrue(statement.contains("AND deleted = 0"));
+        }
+    }
+
     private long submitDraft() {
         return submitDraft("机电设备安全通报");
     }
@@ -172,5 +220,101 @@ class ArticleWorkflowTest {
 
     private static CurrentUser user(long id, long labTypeId, String... permissions) {
         return new CurrentUser(id, labTypeId, Set.of(permissions));
+    }
+
+    private void bind(ArticleMapper mapper) {
+        commands = new ArticleCommandService(
+                mapper, InMemoryContentSupport.reviews(reviews), catalog, catalog, audit);
+    }
+
+    private ArticleMapper racingMapper(long articleId, Runnable afterFirstRead) {
+        ArticleMapper delegate = InMemoryContentSupport.articles(articles);
+        AtomicBoolean pending = new AtomicBoolean(true);
+        return mapperProxy((proxy, method, args) -> {
+            Object result = invokeMapper(delegate, method, args);
+            if ("selectById".equals(method.getName())
+                    && args != null
+                    && args[0] instanceof Number number
+                    && number.longValue() == articleId
+                    && pending.compareAndSet(true, false)) {
+                afterFirstRead.run();
+            }
+            return result;
+        });
+    }
+
+    /**
+     * 模拟 MyBatis-Plus 默认 updateStrategy=NOT_NULL：updateById 不写 null 字段。
+     * 改成全体可见时目标类别会被设成 null，这种更新不会把列写成 NULL。
+     */
+    private ArticleMapper notNullUpdateMapper() {
+        ArticleMapper delegate = InMemoryContentSupport.articles(articles);
+        return mapperProxy((proxy, method, args) -> {
+            if ("updateById".equals(method.getName())) {
+                return mergeNonNull((Article) args[0]);
+            }
+            return invokeMapper(delegate, method, args);
+        });
+    }
+
+    private int mergeNonNull(Article incoming) {
+        Article existing = articles.get(incoming.getId());
+        if (existing == null || (existing.getDeleted() != null && existing.getDeleted() != 0)) {
+            return 0;
+        }
+        if (incoming.getTitle() != null) {
+            existing.setTitle(incoming.getTitle());
+        }
+        if (incoming.getBody() != null) {
+            existing.setBody(incoming.getBody());
+        }
+        if (incoming.getCategoryId() != null) {
+            existing.setCategoryId(incoming.getCategoryId());
+        }
+        if (incoming.getVisibility() != null) {
+            existing.setVisibility(incoming.getVisibility());
+        }
+        if (incoming.getTargetLabTypeId() != null) {
+            existing.setTargetLabTypeId(incoming.getTargetLabTypeId());
+        }
+        if (incoming.getStatus() != null) {
+            existing.setStatus(incoming.getStatus());
+        }
+        return 1;
+    }
+
+    private static ArticleMapper mapperProxy(InvocationHandler handler) {
+        return (ArticleMapper) Proxy.newProxyInstance(
+                ArticleMapper.class.getClassLoader(),
+                new Class<?>[] {ArticleMapper.class},
+                (proxy, method, args) -> {
+                    if ("equals".equals(method.getName())) {
+                        return proxy == args[0];
+                    }
+                    if ("hashCode".equals(method.getName())) {
+                        return System.identityHashCode(proxy);
+                    }
+                    if ("toString".equals(method.getName())) {
+                        return "ArticleMapperProxy";
+                    }
+                    return handler.invoke(proxy, method, args);
+                });
+    }
+
+    private static Object invokeMapper(ArticleMapper delegate, Method method, Object[] args) {
+        try {
+            return method.invoke(delegate, args);
+        } catch (InvocationTargetException exception) {
+            Throwable cause = exception.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException(cause);
+        } catch (IllegalAccessException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 }

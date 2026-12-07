@@ -63,12 +63,18 @@ public class ArticleCommandService {
     public ArticleView update(CurrentUser user, long articleId, ArticleDraftRequest request) {
         Article article = requireOwnEditable(user, articleId);
         applyDraftFields(article, request, false);
-        article.setTitle(normalizeTitle(request.getTitle()));
-        article.setBody(request.getBody().strip());
-        article.setCategoryId(request.getCategoryId());
-        article.setVisibility(request.getVisibility());
-        article.setTargetLabTypeId(resolvedTargetLabType(request));
-        articles.updateById(article);
+        int updated = articles.casUpdateDraft(
+                articleId,
+                user.userId(),
+                article.getStatus(),
+                normalizeTitle(request.getTitle()),
+                request.getBody().strip(),
+                request.getCategoryId(),
+                request.getVisibility(),
+                resolvedTargetLabType(request));
+        if (updated != 1) {
+            throw ContentExceptions.conflict("编辑失败，文章状态已变化");
+        }
         return ArticleView.from(articles.selectById(articleId));
     }
 
